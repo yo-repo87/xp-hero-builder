@@ -15,7 +15,7 @@ const DATA_FILES = [
   'SpecialUpgradeTypeData', 'SpecialUpgradeGradeData', 'SpecialUpgradeLevelData',
   'SoulUpgradeTypeData', 'SoulUpgradeLevelData',
   'StatData', 'BalancingData_Rarity', 'BalancingData_Currency',
-  'PlayerLevelData', 'BlessingBuffData',
+  'PlayerLevelData', 'LevelUpData_Exp', 'BlessingBuffData',
   'StackableItemData', 'EnemyData', 'ChestData', 'ChestSpawnerData',
   'MinimapRewardData', 'StageData', 'RewardGroupData', 'StageMapLayout',
   'EnemySpawnPoints', 'BossRaidStageData', 'ChallengeTowerStageData',
@@ -146,6 +146,10 @@ const Game = {
     idx.statById = new Map(this.db.StatData.map(s => [s.id, s]));
 
     idx.playerLevelRows = [...this.db.PlayerLevelData].sort((a, b) => a.id - b.id);
+    // Per-level EXP cost to go from level id → id+1 (RequireExp is a decimal
+    // string; values exceed 2^53, so never Number() them). cur_exp in the save
+    // is progress within the current level, in [0, RequireExp[level]).
+    idx.requireExpByLevel = new Map(this.db.LevelUpData_Exp.map(r => [r.id, String(r.RequireExp)]));
     idx.blessingBuffByType = groupBy(this.db.BlessingBuffData, b => b.buff_type);
     for (const arr of idx.blessingBuffByType.values()) arr.sort((a, b) => a.buff_level - b.buff_level);
 

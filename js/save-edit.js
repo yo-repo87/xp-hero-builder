@@ -172,6 +172,88 @@ const SaveEdit = {
     g.dirty = true;
   },
 
+  // --- Player level -------------------------------------------------------
+  // save_currency: "lv" = level, "cur_exp" = progress toward the next level,
+  // "r_lv" = stringified { "<level>": true } map of claimed level-up rewards.
+  // All are decimal strings in the real save. LevelUpData_Exp.RequireExp[L] is
+  // the per-level cost L→L+1; cur_exp stays in [0, RequireExp[L]). The game has
+  // no stored running total, so level is edited by setting lv + cur_exp only.
+  // LevelUpRewardData grants a reward every 5 levels, 5..400.
+  LEVEL_REWARD_STEP: 5,
+  LEVEL_REWARD_MAX: 400,
+
+  _requireExpMap() {
+    return (typeof Game !== 'undefined' && Game.index && Game.index.requireExpByLevel) || null;
+  },
+
+  maxPlayerLevel() {
+    const m = this._requireExpMap();
+    if (!m || !m.size) return 1;
+    let max = 1;
+    for (const k of m.keys()) if (k > max) max = k;
+    return max;
+  },
+
+  requireExpForLevel(level) {
+    const m = this._requireExpMap();
+    const v = m && m.get(level);
+    return v != null && /^\d+$/.test(v) ? v : null;
+  },
+
+  readPlayerLevel(session) {
+    const g = session.groups && session.groups.save_currency;
+    if (!g || g.json.lv == null) return null;
+    const level = parseInt(g.json.lv, 10);
+    return {
+      level: Number.isFinite(level) ? level : 1,
+      curExp: g.json.cur_exp != null ? String(g.json.cur_exp) : null,
+      hasRewards: g.json.r_lv != null,
+      max: this.maxPlayerLevel(),
+    };
+  },
+
+  // opts: barFraction (0..1 of the next level's cost), curExp (explicit digits),
+  // claimMilestones (mark every crossed 5-level reward claimed, no popups).
+  setPlayerLevel(session, level, opts = {}) {
+    const max = this.maxPlayerLevel();
+    if (!Number.isInteger(level) || level < 1 || level > max) throw new Error(`Player level must be a whole number from 1 to ${max}`);
+    const g = this._group(session, 'save_currency');
+    if (g.json.lv == null) throw new Error('This save has no player-level field.');
+    g.json.lv = String(level);
+
+    if (g.json.cur_exp != null) {
+      const req = this.requireExpForLevel(level); // per-level cost, or null at the cap/missing
+      let curExp = '0';
+      if (opts.curExp != null) {
+        const d = this.canonDigit(opts.curExp);
+        if (d == null) throw new Error('Progress EXP must be a whole number from 0 to ' + this.INT64_MAX);
+        curExp = d;
+      } else if (opts.barFraction != null && req != null) {
+        const frac = Math.max(0, Math.min(1, opts.barFraction));
+        curExp = (BigInt(req) * BigInt(Math.round(frac * 1e6)) / 1000000n).toString();
+      }
+      // Keep the bar below the next level's cost so it can't be full or overflow.
+      if (req != null) {
+        const cap = BigInt(req) - 1n;
+        if (cap < 0n) curExp = '0';
+        else if (BigInt(curExp) > cap) curExp = cap.toString();
+      }
+      g.json.cur_exp = curExp;
+    }
+
+    if (opts.claimMilestones && g.json.r_lv != null) {
+      let map;
+      try { map = JSON.parse(g.json.r_lv); } catch { map = null; }
+      if (map && typeof map === 'object' && !Array.isArray(map)) {
+        const top = Math.min(level, this.LEVEL_REWARD_MAX);
+        for (let L = this.LEVEL_REWARD_STEP; L <= top; L += this.LEVEL_REWARD_STEP) map[String(L)] = true;
+        g.json.r_lv = JSON.stringify(map);
+      }
+    }
+    g.dirty = true;
+    return { level, curExp: g.json.cur_exp != null ? g.json.cur_exp : null };
+  },
+
   readStack(session) {
     const g = session.groups.save_currency;
     if (!g || g.stackLocked) return null;

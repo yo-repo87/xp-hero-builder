@@ -17,6 +17,7 @@ const SaveEditor = {
   addQuery: '',
   addPick: null,
   showZero: false,
+  claimMilestones: false,
   heroView: null, // null = closed, 'grid', or a costume id
   traitView: null, // null = closed, 'grid', or a slot index
   traitRarity: null, // grade filter in the slot editor
@@ -94,6 +95,7 @@ const SaveEditor = {
       <p class="section-sub" style="margin:0 0 8px">${escapeHtml(level)}Source: ${escapeHtml(this.sourceLabel || 'zip')}.</p>
       <div class="caveat">Gold, BlueStone, and Gem are the wallet fields <span class="mono">gold</span>, <span class="mono">gem</span>, and <span class="mono">crystal</span>. The shop currency named Gem is <span class="mono">crystal</span>. BlueStone, the forge stone, is <span class="mono">gem</span>. Stack items use <span class="mono">StackableItemData.Type</span>. Close the game before copying the zip onto the device. Nothing here is uploaded.</div>
       ${cur ? `<h4 class="section-head" style="margin-top:16px">Money and gems</h4>${this.walletHTML(cur)}` : `<div class="caveat">No currency file in this zip.</div>`}
+      ${this.playerLevelHTML()}
       ${this.pinnedItemsHTML()}
       ${this.heroesSectionHTML()}
       ${this.traitsSectionHTML()}
@@ -145,6 +147,57 @@ const SaveEditor = {
           : `<span class="fs-sub">${value == null ? 'Not in this save' : escapeHtml(String(value))}</span>`}
       </label>`;
     }).join('')}</div>`;
+  },
+
+  // Player level (save_currency "lv") plus the within-level EXP bar ("cur_exp").
+  // Presets jump the level and start the new level's bar empty, so the game
+  // fills it organically from the next kill on the next launch. The edit only
+  // takes effect when the game is closed and the save is applied; nothing can
+  // raise a running game's EXP (the values are obfuscated and the game autosaves
+  // over any file change, and the writer refuses while the game is open).
+  playerLevelHTML() {
+    const cur = this.session.groups.save_currency;
+    if (!cur) return '';
+    if (cur.json.lv == null) return `<h4 class="section-head" style="margin-top:16px">Player level</h4><div class="caveat">This save has no player-level field.</div>`;
+    const info = SaveEdit.readPlayerLevel(this.session);
+    const max = info.max;
+    const req = SaveEdit.requireExpForLevel(info.level);
+    let pct = '';
+    if (info.curExp != null && req && BigInt(req) > 0n) {
+      pct = ` · ${(Number(BigInt(info.curExp) * 10000n / BigInt(req)) / 100).toFixed(1)}% into the level`;
+    }
+    const presets = [1, 5, 10, 20, 25, 50, 100];
+    return `
+      <h4 class="section-head" style="margin-top:16px">Player level</h4>
+      <div class="caveat">Level is <span class="mono">lv</span>; the bar toward the next level is <span class="mono">cur_exp</span> (each level's cost comes from <span class="mono">LevelUpData_Exp</span>). A preset or Set jumps the level and starts the new level's bar empty, so it fills organically from the next kill once the game reopens — EXP can't be raised in a running game. Max level ${max}. Level-up rewards come every 5 levels to 400 (<span class="mono">r_lv</span>); raising level past unclaimed ones makes the game show those reward popups on the next launch.</div>
+      <div class="se-plevel">
+        <div class="action-row" style="align-items:center;gap:8px;flex-wrap:wrap">
+          <label class="fs-sub">Level <input class="se-input se-amt se-plevel-lv" data-max="${max}" inputmode="numeric" value="${escapeHtml(String(info.level))}" autocomplete="off"></label>
+          ${info.curExp != null ? `<label class="fs-sub">Bar % <input class="se-input se-amt se-plevel-pct" inputmode="decimal" placeholder="0" style="width:60px" autocomplete="off"></label>` : ''}
+          <button type="button" class="btn se-plevel-set">Set level</button>
+          <span class="fs-sub">Now: level ${info.level}${escapeHtml(pct)}</span>
+        </div>
+        <div class="action-row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+          <span class="fs-sub" style="align-self:center">Jump:</span>
+          ${presets.map(d => `<button type="button" class="btn se-plevel-add" data-add="${d}">+${d}</button>`).join('')}
+        </div>
+        <label class="fs-sub" style="display:block;margin-top:8px"><input type="checkbox" class="se-plevel-claim" ${this.claimMilestones ? 'checked' : ''}> Mark crossed level-up rewards as claimed (no reward popups, but forgoes those rewards)</label>
+      </div>`;
+  },
+
+  applyPlevel(level, pct) {
+    const max = SaveEdit.maxPlayerLevel();
+    level = Math.max(1, Math.min(max, Math.round(level)));
+    const opts = { claimMilestones: !!this.claimMilestones };
+    if (pct != null && String(pct).trim() !== '') {
+      const f = Number(pct);
+      if (!Number.isFinite(f) || f < 0 || f > 100) { UI.toast('Bar % must be a number from 0 to 100'); return; }
+      opts.barFraction = f / 100;
+    }
+    try { SaveEdit.setPlayerLevel(this.session, level, opts); }
+    catch (err) { UI.toast(err.message); return; }
+    this.render();
+    this.renderStatus();
   },
 
   // Always shown, including a zero count. Elixir is type 5. S-Ticket is
@@ -779,6 +832,20 @@ const SaveEditor = {
     if (tsyn) { this.applyTrait(+tsyn.dataset.slot, { synergyType: +tsyn.dataset.tsyn }); return; }
     const tgr = e.target.closest('[data-tgrade]');
     if (tgr) { this.traitRarity = +tgr.dataset.tgrade; this.setTraitView(this.traitView); return; }
+    const padd = e.target.closest('.se-plevel-add');
+    if (padd && this.host?.contains(padd)) {
+      const info = SaveEdit.readPlayerLevel(this.session);
+      if (info) this.applyPlevel(info.level + (+padd.dataset.add));
+      return;
+    }
+    if (e.target.closest('.se-plevel-set') && this.host?.contains(e.target)) {
+      const lvEl = this.host.querySelector('.se-plevel-lv');
+      const pctEl = this.host.querySelector('.se-plevel-pct');
+      const n = Number((lvEl?.value || '').trim());
+      if (!Number.isInteger(n) || n < 1) { UI.toast('Enter a whole level of at least 1'); return; }
+      this.applyPlevel(n, pctEl ? pctEl.value : null);
+      return;
+    }
     if (t.id === 'se-add') { this.addSelected(); return; }
     const up = e.target.closest('[data-upgrade]');
     if (up) { this.upgradeWeapon(+up.dataset.upgrade); return; }
@@ -806,6 +873,8 @@ const SaveEditor = {
     } else if (e.target.id === 'se-show-zero') {
       this.showZero = e.target.checked;
       this.renderLists();
+    } else if (e.target.classList.contains('se-plevel-claim')) {
+      this.claimMilestones = e.target.checked;
     }
   },
 

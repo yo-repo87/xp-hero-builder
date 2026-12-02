@@ -229,10 +229,60 @@ test('game save files decode (Base64 UTF-16LE name and body)', () => {
   eq(SaveImport.toBuild({ save_ability: json }).build.upgrades.ability[1], 737);
 });
 
+test('save editor edits player level, EXP bar, and claimed rewards', () => {
+  const header = Uint8Array.from([0xef, 0xbb, 0xbf]);
+  const cur = { version: '3', lv: '219', cur_exp: '4061962056039564', r_lv: '{"5":true,"10":true}' };
+  const session = SaveEdit.loadEntries([{ name: 'save_currency_1.0', bytes: SaveEdit.encodeSave(cur, header) }]);
+
+  // table loaded and cap derived
+  eq(SaveEdit.maxPlayerLevel(), 1500);
+  ok(/^\d+$/.test(SaveEdit.requireExpForLevel(219)), 'per-level cost is digits');
+
+  // cap is enforced
+  let overCap = false;
+  try { SaveEdit.setPlayerLevel(session, 1501); } catch (err) { overCap = /1 to 1500/.test(err.message); }
+  ok(overCap, 'rejects a level above the max');
+
+  // plain jump: level set, bar reset to 0, all stay strings
+  SaveEdit.setPlayerLevel(session, 230);
+  const j = session.groups.save_currency.json;
+  eq(j.lv, '230');
+  eq(j.cur_exp, '0');
+  ok(typeof j.lv === 'string' && typeof j.cur_exp === 'string', 'fields stay strings');
+
+  // bar fraction uses BigInt and stays below the next level's cost
+  SaveEdit.setPlayerLevel(session, 300, { barFraction: 0.5 });
+  const req300 = BigInt(SaveEdit.requireExpForLevel(300));
+  eq(session.groups.save_currency.json.cur_exp, (req300 / 2n).toString());
+  ok(BigInt(session.groups.save_currency.json.cur_exp) < req300, 'bar below next cost');
+
+  // an over-full explicit bar is clamped below the next cost
+  SaveEdit.setPlayerLevel(session, 300, { curExp: (req300 + 10n).toString() });
+  ok(BigInt(session.groups.save_currency.json.cur_exp) < req300, 'explicit bar clamped');
+
+  // claimMilestones marks every 5-level reward up to min(level, 400)
+  SaveEdit.setPlayerLevel(session, 430, { claimMilestones: true });
+  const rl = JSON.parse(session.groups.save_currency.json.r_lv);
+  eq(rl['25'], true);
+  eq(rl['400'], true);
+  ok(rl['405'] == null, 'no reward past 400');
+
+  // without claimMilestones, r_lv is untouched
+  const session2 = SaveEdit.loadEntries([{ name: 'save_currency_1.0', bytes: SaveEdit.encodeSave(cur, header) }]);
+  SaveEdit.setPlayerLevel(session2, 260);
+  eq(session2.groups.save_currency.json.r_lv, '{"5":true,"10":true}');
+
+  // round-trips through a zip as strings
+  const back = SaveEdit.loadEntries(SaveEdit.readZip(SaveEdit.zipStored(SaveEdit.buildFiles(session))));
+  eq(back.groups.save_currency.json.lv, '430');
+  eq(typeof back.groups.save_currency.json.cur_exp, 'string');
+});
+
 test('save editor round-trips wallet, stack items, and weapons', () => {
   const header = Uint8Array.from([0xef, 0xbb, 0xbf]);
   const curNew = {
     version: '5', gold: '92933', gem: '1', crystal: '4549', lv: '219',
+    cur_exp: '4061962056039564', r_lv: '{"5":true,"10":true}',
     stack: '{"7":32,"20":206,"2001":0}', max: '15', stack_c: '{}',
   };
   const curOld = Object.assign({}, curNew, { version: '2', gold: '1' });
