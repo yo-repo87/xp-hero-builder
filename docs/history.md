@@ -6281,3 +6281,37 @@ app can't read another app's `Android/data`, and apps here have no `su`. Instead
 - Admin tab: "Download save files (.zip)" and "Import into my build". The site's Import button also accepts
   the zip (`SaveImport.filesFromZip`: stored + deflate entries via DecompressionStream).
 - Deploy: the backend was rebuilt and recreated with its existing env plus `SAVEPULL_URL`/`SAVEPULL_TOKEN`.
+
+## Save editor: player-level editing + EXP semantics (2026-12-02)
+
+Added a **Player level** card to the Admin Save Editor. Along the way, decoded
+how player level/EXP sit in the save (confirmed against a real `save_currency`,
+`SaveData_UserCurrency` in the v27.2.0 dump, and `LevelUpData_Exp`):
+
+- `save_currency` fields are **decimal strings**: `lv` (player level),
+  `cur_exp` (progress toward the next level), `r_lv` (a *stringified* JSON map
+  `{"<level>":true}` of claimed level-up rewards). There is **no `exp` key** —
+  the `KEY_EXP_ACC="exp"` const in the class is not serialized; `KEY_EXP="cur_exp"` is.
+- `LevelUpData_Exp.RequireExp[L]` is the **per-level** cost to go L→L+1 (NOT an
+  accumulated total — an accumulated total would blow past int64 by ~level 1500).
+  `cur_exp` stays in `[0, RequireExp[L])`. Verified on the real save: lv 219,
+  cur_exp 4.06e15 = 24.5% of RequireExp[219] 1.655e16. The game stores no running
+  total; level is just `lv` + the within-level `cur_exp` bar.
+- Max level **1500** (LevelUpData_Exp row count). RequireExp values exceed 2^53,
+  so they are kept as strings everywhere and bar math uses BigInt.
+- Level-up rewards (`LevelUpRewardData`) are granted every **5 levels, 5..400**
+  (80 milestones). `r_lv` tracks which are claimed; raising `lv` past unclaimed
+  milestones makes the game show those reward popups on next launch. The editor's
+  optional toggle marks crossed milestones claimed (suppresses popups, forgoes rewards).
+
+Implementation: new committed `data/LevelUpData_Exp.json` (schema row dropped;
+RequireExp/SingleKillExp_Limit strings, id int); `idx.requireExpByLevel` in
+`data.js`; `maxPlayerLevel`/`requireExpForLevel`/`readPlayerLevel`/`setPlayerLevel`
+in `save-edit.js`; `playerLevelHTML` + preset jumps (+1/+5/+10/+20/+25/+50/+100),
+manual level and Bar %, claim toggle in `ui-save-editor.js`. New regression test
+in `tests/run.js`. Playwright was unavailable; verified via a Node DOM smoke harness.
+
+**Not live-editable by design:** EXP can't be raised in a running game — the values
+are `SecureInt/SecureLong` (obfuscated), savepull returns 409 while the game runs,
+and the game autosaves over any file change. The edit lands on the closed save and
+the bar fills organically from the next kill on the next launch.
